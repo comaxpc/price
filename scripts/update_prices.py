@@ -1,6 +1,6 @@
 """나라장터 종합쇼핑몰에서 주식회사 코맥스 품목의 현재 단가를 받아 index.html에 반영합니다.
 API 키는 저장소 Secrets의 G2B_KEY 에서 읽습니다. 표준 라이브러리만 씁니다."""
-import json, os, re, sys, urllib.parse, urllib.request
+import http.client, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
 URL = 'https://apis.data.go.kr/1230000/at/ShoppingMallPrdctInfoService/getMASCntrctPrdctInfoList'
@@ -9,13 +9,29 @@ FIRST_YEAR = 2026
 PAGE = os.path.join(os.path.dirname(__file__), '..', 'index.html')
 KST = timezone(timedelta(hours=9))
 
+RETRY_WAITS = (30, 60, 120, 240)   # 접속 실패 시 다시 시도하기 전 대기 시간(초)
+
+def fetch_text(url):
+    """나라장터 서버가 잠시 응답하지 않으면 간격을 늘려 가며 다시 시도합니다."""
+    for wait in (*RETRY_WAITS, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                return r.read().decode('utf-8')
+        except (OSError, http.client.HTTPException) as e:
+            # 인증키 오류 같은 4xx는 다시 시도해도 같으므로 바로 멈춥니다(429 호출 제한은 제외).
+            if isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code != 429:
+                sys.exit(f'나라장터 서버가 요청을 거절했습니다: {e}')
+            if wait is None:
+                sys.exit(f'나라장터 서버에 {len(RETRY_WAITS) + 1}번 접속했지만 실패했습니다: {e}')
+            print(f'나라장터 접속 실패({e}), {wait}초 뒤 다시 시도합니다.', flush=True)
+            time.sleep(wait)
+
 def fetch_year(key, y):
     out = []
     for page in range(1, 11):
         q = urllib.parse.urlencode({'serviceKey': key, 'type': 'json', 'numOfRows': 100, 'pageNo': page,
                                     'cntrctCorpNm': CORP, 'rgstDtBgnDt': f'{y}01010000', 'rgstDtEndDt': f'{y}12312359'})
-        with urllib.request.urlopen(f'{URL}?{q}', timeout=60) as r:
-            text = r.read().decode('utf-8')
+        text = fetch_text(f'{URL}?{q}')
         try:
             body = json.loads(text)['response']['body']
         except Exception:
